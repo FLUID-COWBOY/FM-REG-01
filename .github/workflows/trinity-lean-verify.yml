@@ -1,0 +1,87 @@
+name: Trinity Lean 4.15.0 Verification
+on:
+  push:
+    branches:
+      - trinity-lean-verify-2026-12-08
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Install Lean 4.15.0
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.15.0 2>&1 | tee logs/install.log
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/lean" --version | tee logs/lean_version.log
+      - name: Verify source archives
+        shell: bash
+        env:
+          V6_URL: "https://sdmntprwestus3.oaiusercontent.com/files/00000000-3f4c-81fd-9cd6-5fed2dfcfcd6/raw?se=2026-12-08T17%3A04%3A15Z&sp=r&sv=2026-06-06&sr=b&scid=222ce2d3-716a-5d5e-95c2-dfce33557fdf&skoid=5e713cdb-766b-475e-a3ca-8adb6cf99aa0&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-08T12%3A43%3A58Z&ske=2026-12-09T12%3A43%3A58Z&sks=b&skv=2026-06-06&sig=XqWwLM6kmRtc1Ww3%2BGbHtDTQrA0y2HOqW6OkPziN0KE%3D"
+          WARSHALL_URL: "https://sdmntprcentralus.oaiusercontent.com/files/00000000-c604-81f5-8f9e-1fcaa4054d95/raw?se=2026-12-08T17%3A04%3A16Z&sp=r&sv=2026-06-06&sr=b&scid=c067a937-c383-5c15-b03e-e95a4d305750&skoid=5e713cdb-766b-475e-a3ca-8adb6cf99aa0&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-08T02%3A58%3A07Z&ske=2026-12-09T02%3A58%3A07Z&sks=b&skv=2026-06-06&sig=sVeOuxQj%2BgMK0CVuJ%2BqdpxspZl43lYfhy%2BM3ib5YjVc%3D"
+        run: |
+          set -euo pipefail
+          mkdir -p work/v6 work/warshall logs
+          curl -L --fail --retry 2 "$V6_URL" -o /tmp/v6.zip
+          curl -L --fail --retry 2 "$WARSHALL_URL" -o /tmp/warshall.zip
+          echo "6625fb9bf1ea8e7c0dbf1ba1ca52be3980d86973ff13d07eac3ea7c3a1433971  /tmp/v6.zip" | sha256sum -c - | tee logs/v6_package_hash.log
+          echo "4d80de654b64fe142584a950e9277626e455b09ccc1afe8e759794d28464c4eb  /tmp/warshall.zip" | sha256sum -c - | tee logs/warshall_package_hash.log
+          unzip -q /tmp/v6.zip -d work/v6
+          unzip -q /tmp/warshall.zip -d work/warshall
+          (cd work/v6 && sha256sum -c SHA256SUMS) | tee logs/v6_internal_hashes.log
+          (cd work/warshall/Trinity_WarshallN_Open_Items && sha256sum -c SHA256SUMS.txt) | tee logs/warshall_internal_hashes.log
+      - name: Compile Trinity V6 3x
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.elan/bin:$PATH"
+          for i in 1 2 3; do
+            lean work/v6/TrinityOperationalV6.lean > "logs/v6_run${i}.log" 2>&1
+          done
+          cmp logs/v6_run1.log logs/v6_run2.log
+          cmp logs/v6_run2.log logs/v6_run3.log
+          ! grep -n "error:" logs/v6_run1.log
+          ! grep -n "sorryAx" logs/v6_run1.log
+          sha256sum logs/v6_run*.log | tee logs/v6_log_hashes.txt
+      - name: Compile Warshall-N 3x
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.elan/bin:$PATH"
+          cd work/warshall/Trinity_WarshallN_Open_Items
+          for i in 1 2 3; do
+            rm -f *.olean
+            {
+              lean -o TrinityReachClosure.olean TrinityReachClosure.lean
+              lean -o TrinitySCC.olean TrinitySCC.lean
+              lean -o TrinityTwoCNF.olean TrinityTwoCNF.lean
+              lean TrinityWarshallN.lean
+            } > "../../../logs/warshall_run${i}.log" 2>&1
+          done
+          cd ../../..
+          cmp logs/warshall_run1.log logs/warshall_run2.log
+          cmp logs/warshall_run2.log logs/warshall_run3.log
+          ! grep -n "error:" logs/warshall_run1.log
+          ! grep -n "sorryAx" logs/warshall_run1.log
+          sha256sum logs/warshall_run*.log | tee logs/warshall_log_hashes.txt
+      - name: Summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "TRINITY LEAN 4.15.0 FRESH VERIFICATION"
+            cat logs/lean_version.log 2>/dev/null || true
+            echo "V6 package: 6625fb9bf1ea8e7c0dbf1ba1ca52be3980d86973ff13d07eac3ea7c3a1433971"
+            echo "Warshall package: 4d80de654b64fe142584a950e9277626e455b09ccc1afe8e759794d28464c4eb"
+            echo "--- V6 ---"
+            cat logs/v6_run1.log 2>/dev/null || true
+            echo "--- Warshall-N ---"
+            cat logs/warshall_run1.log 2>/dev/null || true
+          } | tee logs/VERIFICATION_SUMMARY.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: trinity-lean-verification
+          path: logs/
